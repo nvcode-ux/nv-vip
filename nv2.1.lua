@@ -1269,7 +1269,10 @@ local function launchMainScript()
 		end
 	end
 
-	local function applyKorbloxRig(rig)
+		local function applyKorbloxRig(rig)
+		-- hanya rig tampilan asli, lewati model hitbox
+		if not (rig:FindFirstChild("Head") and rig:FindFirstChild("Torso")) then return end
+
 		local leg = rig:FindFirstChild("Right Leg")
 		if not (leg and leg:IsA("BasePart")) then return end
 
@@ -3894,7 +3897,7 @@ local function launchMainScript()
 		end)
 		track(UserInputService.InputChanged, function(inp)
 			if not state.alive or state.cleaning then return end
-			if inp == active and (inp.UserInputType == Enum.UserInputType.Touch or inp.UserInputType.MouseMovement) then
+			if inp == active and (inp.UserInputType == Enum.UserInputType.Touch or inp.UserInputType == Enum.UserInputType.MouseMovement) then
 				local delta = inp.Position - pStart
 				if delta.Magnitude >= 8 then moved = true end
 				if moved and fStart then
