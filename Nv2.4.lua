@@ -355,6 +355,7 @@ local function launchMainScript()
 		streakGuard = false,
 		streakLockedThisCycle = false,
 		ragdollSignalFlag = false,
+		wasRagdollState = false,
 		lastFiredMap = nil,
 		lastFireClock = -math.huge,
 		lastCycleKey = nil,
@@ -980,6 +981,24 @@ local function launchMainScript()
 		return false
 	end
 
+	local function checkCharacterRagdollOrDown()
+		local char = player.Character
+		local hum = getHum()
+		if char and (char:GetAttribute("Ragdolling") == true or char:GetAttribute("Downed") == true) then
+			return true
+		end
+		if player:GetAttribute("Ragdolling") == true or player:GetAttribute("Downed") == true then
+			return true
+		end
+		if hum and hum.Health > 0 and not state.fly and not state.orbit then
+			local st = hum:GetState()
+			if st == Enum.HumanoidStateType.Ragdoll or st == Enum.HumanoidStateType.Physics then
+				return true
+			end
+		end
+		return false
+	end
+
 	if charDataRemote and charDataRemote:IsA("RemoteEvent") then
 		track(charDataRemote.OnClientEvent, function(...)
 			if not state.alive or state.cleaning then return end
@@ -1003,6 +1022,20 @@ local function launchMainScript()
 	local unlockWant = false
 	local unlockWorking = false
 
+	local function unlockTableIfFrozen(tbl)
+		if type(tbl) ~= "table" then return end
+		local isFrozen = false
+		if type(table.isfrozen) == "function" then
+			local okF, f = pcall(table.isfrozen, tbl)
+			isFrozen = okF and f == true
+		end
+		if isFrozen and type(setreadonly) == "function" then
+			pcall(setreadonly, tbl, false)
+		elseif type(setreadonly) == "function" then
+			pcall(setreadonly, tbl, false)
+		end
+	end
+
 	local function buildUnlockAll()
 		local okReq, Registry, Skins, Inv, CharacterService, CharRegistry, EquipRemote, SwapRemote, SetSkinRemote, TaskRemote = pcall(function()
 			local reg = require(ReplicatedStorage.Items.Registry)
@@ -1015,6 +1048,7 @@ local function launchMainScript()
 			return reg, sk, inv, cs, cr, rem.Equip, rem.SwapSlots, rem.SetSkin, tr
 		end)
 		if not okReq or not Registry or not Skins or not Inv or not CharacterService or not CharRegistry then
+			warn("[NV-VIP] UnlockAll require gagal:", tostring(Registry))
 			return nil
 		end
 
@@ -1027,6 +1061,7 @@ local function launchMainScript()
 		local restorers = {}
 
 		local function hookFn(tbl, name, replacement)
+			if type(tbl) ~= "table" then return nil end
 			local fn = tbl[name]
 			if type(fn) ~= "function" then return nil end
 			if type(hookfunction) == "function" then
@@ -1035,10 +1070,14 @@ local function launchMainScript()
 					return old
 				end
 			end
+			unlockTableIfFrozen(tbl)
 			local ok = pcall(function() tbl[name] = replacement end)
 			if ok and tbl[name] == replacement then
 				restorers[#restorers + 1] = function()
-					pcall(function() tbl[name] = fn end)
+					pcall(function()
+						unlockTableIfFrozen(tbl)
+						tbl[name] = fn
+					end)
 				end
 				return fn
 			end
@@ -1068,8 +1107,6 @@ local function launchMainScript()
 
 		-- ---------- emote visual ----------
 		local activeEmoteTrack = nil
-		-- aggressive = true hanya dipakai saat menghentikan emot PALSU.
-		-- Tanpa itu, cuma track buatan script yang dimatikan (emot asli aman).
 		local function stopCustomEmoteTrack(aggressive)
 			if activeEmoteTrack then
 				pcall(function()
@@ -1223,7 +1260,6 @@ local function launchMainScript()
 			return ok and r or nil
 		end
 
-		-- overlay = pilihan equip palsu. Dibiarkan hidup saat OFF, dihapus saat CLOSE.
 		local slotOverlay, skinOverlay = {}, {}
 		local slotObs, skinObs, loadoutObs = {}, {}, {}
 
@@ -1231,7 +1267,10 @@ local function launchMainScript()
 		local function hookInv(name, fn, optional)
 			local old = hookFn(Inv, name, fn)
 			if not old then
-				if optional then return end
+				if optional then
+					warn("[NV-VIP] Hook opsional Inv." .. name .. " dilewati")
+					return
+				end
 				error("gagal hook Inv." .. name)
 			end
 			orig[name] = old
@@ -1239,14 +1278,14 @@ local function launchMainScript()
 
 		local function effective(slot)
 			local o = slotOverlay[slot]
-			if o == nil then return orig.GetEquipped(slot) end
+			if o == nil then return orig.GetEquipped and orig.GetEquipped(slot) or nil end
 			if o == false then return nil end
 			return o
 		end
 
 		local function effectiveSkin(base)
 			local o = skinOverlay[base]
-			if o == nil then return orig.GetSkin(base) end
+			if o == nil then return orig.GetSkin and orig.GetSkin(base) or nil end
 			if o == false then return nil end
 			return o
 		end
@@ -1256,8 +1295,8 @@ local function launchMainScript()
 		local function pushObservers()
 			for _, o in ipairs(slotObs) do pcall(o.push) end
 			for _, o in ipairs(skinObs) do pcall(o.push) end
-			if #loadoutObs > 0 then
-				local okL, lo = pcall(Inv.GetLoadout)
+			if #loadoutObs > 0 and orig.GetLoadout then
+				local okL, lo = pcall(orig.GetLoadout)
 				for _, cb in ipairs(loadoutObs) do
 					pcall(cb, okL and lo or nil)
 				end
@@ -1279,17 +1318,17 @@ local function launchMainScript()
 			end)
 		end
 
-		local okHooks = pcall(function()
+		local okHooks, hookErr = pcall(function()
 			hookInv("Owns", function(id)
 				if isActive() and (isCosmetic(id) or isSkinId(id)) then return true end
-				return orig.Owns(id)
+				return orig.Owns and orig.Owns(id) or false
 			end)
 			hookInv("IsUnlocked", function(id)
 				if isActive() and isCosmetic(id) then return true end
-				return orig.IsUnlocked(id)
+				return orig.IsUnlocked and orig.IsUnlocked(id) or false
 			end)
 			hookInv("OwnedIds", function()
-				local list = orig.OwnedIds()
+				local list = orig.OwnedIds and orig.OwnedIds() or {}
 				if not isActive() or type(list) ~= "table" then return list end
 				list = cloneTable(list)
 				local have = {}
@@ -1301,7 +1340,7 @@ local function launchMainScript()
 				return list
 			end)
 			hookInv("GetOwnedBySlotType", function(slotType)
-				local list = orig.GetOwnedBySlotType(slotType)
+				local list = orig.GetOwnedBySlotType and orig.GetOwnedBySlotType(slotType) or {}
 				if not isActive() or not COSMETIC_SLOT[slotType] or type(list) ~= "table" then return list end
 				list = cloneTable(list)
 				local have = {}
@@ -1315,14 +1354,14 @@ local function launchMainScript()
 			end)
 			hookInv("IsSlotAvailable", function(slot)
 				if isActive() and COSMETIC_SLOT[getSlotType(slot)] then return true end
-				return orig.IsSlotAvailable(slot)
+				return orig.IsSlotAvailable and orig.IsSlotAvailable(slot) or false
 			end)
 			hookInv("GetEquipped", function(slot)
-				if not isActive() then return orig.GetEquipped(slot) end
+				if not isActive() then return orig.GetEquipped and orig.GetEquipped(slot) or nil end
 				return effective(slot)
 			end)
 			hookInv("GetLoadout", function()
-				local r = orig.GetLoadout()
+				local r = orig.GetLoadout and orig.GetLoadout() or {}
 				if not isActive() or type(r) ~= "table" then return r end
 				r = cloneTable(r)
 				for slot, v in pairs(slotOverlay) do
@@ -1330,16 +1369,17 @@ local function launchMainScript()
 				end
 				return r
 			end)
-			-- FIX: tidak lagi bergantung pada bentuk data Inv.GetSlots().
-			-- Kalau tidak ada overlay, langsung pakai fungsi asli (emot asli aman).
 			hookInv("IsEquipped", function(id)
 				if not isActive() or next(slotOverlay) == nil then
-					return orig.IsEquipped(id)
+					return orig.IsEquipped and orig.IsEquipped(id) or false
 				end
 				for slot, v in pairs(slotOverlay) do
 					if v == id then return true, slot end
 				end
-				local r, slot = orig.IsEquipped(id)
+				local r, slot = false, nil
+				if orig.IsEquipped then
+					r, slot = orig.IsEquipped(id)
+				end
 				if r and slot ~= nil and slotOverlay[slot] ~= nil then
 					return false, nil
 				end
@@ -1351,11 +1391,11 @@ local function launchMainScript()
 						if isActive() then
 							cb(effective(slot))
 						else
-							cb(orig.GetEquipped(slot))
+							cb(orig.GetEquipped and orig.GetEquipped(slot) or nil)
 						end
 					end,
 				}
-				local disc = orig.ObserveSlot(slot, function() entry.push() end)
+				local disc = orig.ObserveSlot and orig.ObserveSlot(slot, function() entry.push() end) or function() end
 				slotObs[#slotObs + 1] = entry
 				return function()
 					pcall(disc)
@@ -1364,7 +1404,7 @@ local function launchMainScript()
 				end
 			end)
 			hookInv("ObserveLoadout", function(cb)
-				local disc = orig.ObserveLoadout(cb)
+				local disc = orig.ObserveLoadout and orig.ObserveLoadout(cb) or function() end
 				loadoutObs[#loadoutObs + 1] = cb
 				return function()
 					pcall(disc)
@@ -1373,13 +1413,13 @@ local function launchMainScript()
 				end
 			end)
 			hookInv("GetSkin", function(base)
-				if not isActive() then return orig.GetSkin(base) end
+				if not isActive() then return orig.GetSkin and orig.GetSkin(base) or nil end
 				return effectiveSkin(base)
 			end)
 			hookInv("GetWornSkin", function(base)
-				if not isActive() then return orig.GetWornSkin(base) end
+				if not isActive() then return orig.GetWornSkin and orig.GetWornSkin(base) or nil end
 				local o = skinOverlay[base]
-				if o == nil then return orig.GetWornSkin(base) end
+				if o == nil then return orig.GetWornSkin and orig.GetWornSkin(base) or nil end
 				if o == false then return nil end
 				return o
 			end, true)
@@ -1389,11 +1429,11 @@ local function launchMainScript()
 						if isActive() then
 							cb(effectiveSkin(base))
 						else
-							cb(orig.GetSkin(base))
+							cb(orig.GetSkin and orig.GetSkin(base) or nil)
 						end
 					end,
 				}
-				local disc = orig.ObserveSkin(base, function() entry.push() end)
+				local disc = orig.ObserveSkin and orig.ObserveSkin(base, function() entry.push() end) or function() end
 				skinObs[#skinObs + 1] = entry
 				return function()
 					pcall(disc)
@@ -1403,6 +1443,7 @@ local function launchMainScript()
 			end)
 		end)
 		if not okHooks then
+			warn("[NV-VIP] UnlockAll hookInv error:", tostring(hookErr))
 			for _, fn in ipairs(restorers) do fn() end
 			return nil
 		end
@@ -1420,7 +1461,6 @@ local function launchMainScript()
 			if enabled and running then fireAllDeferred() end
 		end)
 
-		-- ---------- handler equip ----------
 		local function handleEquip(slot, id)
 			if type(slot) ~= "string" or not COSMETIC_SLOT[getSlotType(slot)] then return false end
 			if id == nil or id == 0 then
@@ -1431,8 +1471,8 @@ local function launchMainScript()
 				end
 				return false
 			end
-			local fake = isCosmetic(id) and not orig.Owns(id)
-			local locked = not orig.IsSlotAvailable(slot)
+			local fake = isCosmetic(id) and not (orig.Owns and orig.Owns(id))
+			local locked = not (orig.IsSlotAvailable and orig.IsSlotAvailable(slot))
 			if fake or locked then
 				slotOverlay[slot] = id
 				fireAllDeferred()
@@ -1465,7 +1505,7 @@ local function launchMainScript()
 				end
 				return false
 			end
-			if (isCosmetic(skin) or isSkinId(skin)) and not orig.Owns(skin) then
+			if (isCosmetic(skin) or isSkinId(skin)) and not (orig.Owns and orig.Owns(skin)) then
 				skinOverlay[base] = skin
 				fireAllDeferred()
 				return true
@@ -1500,11 +1540,10 @@ local function launchMainScript()
 					end)
 					return true
 				end
-				-- FIX: emot asli tidak ikut dimatikan paksa
 				stopCustomEmoteTrack()
 				return false
 			end
-			if type(id) == "number" and isCosmetic(id) and not orig.Owns(id) then
+			if type(id) == "number" and isCosmetic(id) and not (orig.Owns and orig.Owns(id)) then
 				fakeEmote = id
 				task.defer(function()
 					if running and fakeEmote == id then pcall(setLocalEmote, id) end
@@ -1517,7 +1556,6 @@ local function launchMainScript()
 		local function interceptRemoteFire(self, ...)
 			if not running then return false end
 			if not isActive() then
-				-- saat OFF, equip asli dari game menimpa pilihan palsu di slot itu
 				if self == EquipRemote then
 					local slot = ...
 					if type(slot) == "string" then slotOverlay[slot] = nil end
@@ -1560,14 +1598,10 @@ local function launchMainScript()
 			end
 		end)
 
-		-- ==========================================
-		-- OVERRIDE DATA KARAKTER (cosmetic / unusual / nametag / carry / skin)
-		-- ==========================================
 		local WORN_SLOTS = { "CosmeticSlot_1", "CosmeticSlot_2", "UnusualSlot", "CharacterSlot" }
 		local OVERRIDE_TERMS = { "Cosmetics", "Nametag", "Emotes", "CarryItem", "ToolSkins" }
 		local IS_OVERRIDDEN = { Cosmetics = true, Nametag = true, Emotes = true, CarryItem = true, ToolSkins = true }
 		local serverVal = setmetatable({}, { __mode = "k" })
-		-- term yang pernah kita timpa per registry (hanya ini yang perlu dikembalikan)
 		local touchedTerms = setmetatable({}, { __mode = "k" })
 		local carryTouched = false
 
@@ -1584,7 +1618,7 @@ local function launchMainScript()
 				local okD, data = pcall(function() return reg.Data end)
 				if okD and type(data) == "table" then
 					for _, term in ipairs(OVERRIDE_TERMS) do
-						sv[term] = deepCopy(data[term]) -- salinan dalam, tidak ikut berubah
+						sv[term] = deepCopy(data[term])
 					end
 				end
 				serverVal[reg] = sv
@@ -1662,7 +1696,6 @@ local function launchMainScript()
 			return list
 		end
 
-		-- apakah term ini sedang punya overlay palsu?
 		local function hasOverlayFor(term)
 			if term == "ToolSkins" then return next(skinOverlay) ~= nil end
 			if term == "Cosmetics" then return hasWornOverlay() end
@@ -1716,7 +1749,7 @@ local function launchMainScript()
 			if term == "Carried" then
 				local p = rawget(self, "Parent")
 				if type(p) == "table" and p.Local then
-					lastRealCarried = value -- nilai asli dari server
+					lastRealCarried = value
 				end
 				if type(value) == "string" and isActive() and slotOverlay.CarryAnimationSlot ~= nil then
 					local carrier = string.split(value, ":")[1]
@@ -1732,7 +1765,7 @@ local function launchMainScript()
 				local p = rawget(self, "Parent")
 				if type(p) == "table" and p.Local then
 					local sv = getSV(self)
-					sv[term] = deepCopy(value) -- simpan nilai asli server
+					sv[term] = deepCopy(value)
 					local want = desired(term, value)
 					if isActive() and hasOverlayFor(term) then
 						markTouched(self, term)
@@ -1743,12 +1776,11 @@ local function launchMainScript()
 			return origSetTerm(self, term, value)
 		end)
 		if not origSetTerm then
+			warn("[NV-VIP] UnlockAll gagal hook CharRegistry.SetTerm")
 			for _, fn in ipairs(restorers) do fn() end
 			return nil
 		end
 
-		-- kembalikan satu term ke nilai asli server.
-		-- force = kosongkan dulu baru tulis nilai asli, supaya renderer game pasti refresh
 		local function restoreTerm(reg, term, force)
 			local sv = serverVal[reg]
 			if not sv or not origSetTerm then return end
@@ -1767,8 +1799,6 @@ local function launchMainScript()
 			end
 		end
 
-		-- hanya menyentuh term yang punya overlay (atau baru saja kehilangan overlay).
-		-- Term lain TIDAK ditulis ulang, jadi data asli (emot dll) tidak tertimpa.
 		refreshLocal = function()
 			if not running or state.cleaning or not isActive() then return end
 			for _, c in CharacterService:GetCharacters() do
@@ -1784,7 +1814,6 @@ local function launchMainScript()
 								pcall(origSetTerm, reg, term, deepCopy(want))
 							end
 						elseif isTouched(reg, term) then
-							-- overlay term ini sudah habis (mis. di-unequip) -> balik ke asli
 							restoreTerm(reg, term, true)
 							clearTouched(reg, term)
 						end
@@ -1793,11 +1822,6 @@ local function launchMainScript()
 			end
 		end
 
-		-- ==========================================
-		-- RESET ke data asli server
-		-- Dipanggil saat OFF dan saat script ditutup.
-		-- Dijalankan beberapa kali karena game kadang menerapkan visual secara async.
-		-- ==========================================
 		local function restoreLocal(withDelayed)
 			local list = {}
 			for reg, terms in pairs(touchedTerms) do
@@ -1827,7 +1851,6 @@ local function launchMainScript()
 
 			pass(true)
 			if withDelayed then
-				-- kalau user keburu ON lagi, pass tertunda dilewati supaya tidak menimpa overlay
 				task.delay(0.3, function() if not enabled then pass(true) end end)
 				task.delay(1.0, function() if not enabled then pass(false) end end)
 			end
@@ -1850,7 +1873,6 @@ local function launchMainScript()
 			if v == enabled then return end
 			enabled = v
 			if not v then
-				-- OFF: semua yang palsu hilang, overlay DIBIARKAN supaya muncul lagi saat ON
 				if fakeEmote then
 					fakeEmote = nil
 					pcall(setLocalEmote, 0)
@@ -1866,7 +1888,6 @@ local function launchMainScript()
 		end
 
 		function api.stop()
-			-- CLOSE: hilangkan semua dan hapus pilihan (reset total)
 			enabled = false
 			state.unlockAll = false
 			running = false
@@ -1911,6 +1932,9 @@ local function launchMainScript()
 								return
 							end
 						else
+							if not ok then
+								warn("[NV-VIP] buildUnlockAll runtime error:", tostring(api))
+							end
 							failed = true
 						end
 					end
@@ -1983,7 +2007,12 @@ local function launchMainScript()
 				state.ragdollSignalFlag = false
 			end
 		end
-		if state.alive and state.streakGuard and state.ragdollSignalFlag and not state.streakLockedThisCycle then
+		local ragdollNow = checkCharacterRagdollOrDown()
+		if ragdollNow and not state.wasRagdollState then
+			state.ragdollSignalFlag = true
+		end
+		state.wasRagdollState = ragdollNow
+		if state.alive and state.streakGuard and (state.ragdollSignalFlag or ragdollNow) and not state.streakLockedThisCycle then
 			triggerStreakGuardNow()
 		end
 	end
@@ -2805,7 +2834,7 @@ local function launchMainScript()
 						if type(notifyFeature) == "function" then
 							notifyFeature("streak guard", state.streakGuard and "ON" or "OFF", state.streakGuard)
 						end
-						if state.streakGuard and state.ragdollSignalFlag and not state.streakLockedThisCycle then
+						if state.streakGuard and (state.ragdollSignalFlag or checkCharacterRagdollOrDown()) and not state.streakLockedThisCycle then
 							triggerStreakGuardNow()
 						end
 					end,
@@ -3492,6 +3521,7 @@ local function launchMainScript()
 		clearNoclipParts()
 		state.ragdollSignalFlag = false
 		state.wasDownedAttr = false
+		state.wasRagdollState = false
 		reapplyMovementOnSpawn()
 		if state.headless or state.korblox then
 			pcall(scanVisualRigs)
