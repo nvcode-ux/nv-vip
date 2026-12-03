@@ -1,1 +1,1 @@
-eror
+-- This loader only works inside Roblox.
