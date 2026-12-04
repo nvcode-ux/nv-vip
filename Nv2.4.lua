@@ -1,6 +1,6 @@
-==========================================
-DAFTAR USERNAME YANG DIBANNED (BEBAS DIUBAH)
-==========================================
+-- ==========================================
+-- DAFTAR USERNAME YANG DIBANNED (BEBAS DIUBAH)
+-- ==========================================
 local NV_BANNED_USERS = {
 	"@",
 	"@",
